@@ -1,0 +1,39 @@
+name: ZenCache CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validation:
+    name: PHP ${{ matrix.php }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.3', '8.4']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - name: Unit tests and package validation
+        run: bash scripts/test.sh
+
+      - name: HTTP lifecycle tests
+        run: bash scripts/test-http.sh
+
+      - name: Concurrency validation
+        run: bash scripts/test-concurrency.sh

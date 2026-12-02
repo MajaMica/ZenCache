@@ -1,0 +1,14 @@
+/storage/
+/dist/
+/build/
+/config/local.php
+/benchmarks/results/
+.env
+.env.*
+*.log
+*.tmp
+*.tar.gz
+*.zip
+.idea/
+.vscode/
+.DS_Store
