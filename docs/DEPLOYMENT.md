@@ -3,7 +3,7 @@
 ## Requirements
 
 - PHP 8.3 (locally validated)
-- PHP 8.4 (CI validation pending)
+- PHP 8.4 (CI validated)
 - WordPress installation
 - Writable private filesystem storage
 - Filesystem locking support

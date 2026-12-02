@@ -1,37 +1,93 @@
 # ZenCache
 
-### Native PHP Full-Page Caching Engine for WordPress
-
-**Engineered for correctness. Designed for performance.**
-
-![PHP](https://img.shields.io/badge/PHP-8.3%20%7C%208.4-777BB4)
-![Version](https://img.shields.io/badge/version-0.1.0-blue)
-![Unit Tests](https://img.shields.io/badge/unit%20tests-456%20passing-brightgreen)
-![Dependencies](https://img.shields.io/badge/external%20PHP%20libraries-none-brightgreen)
 [![CI](https://github.com/MajaMica/ZenCache/actions/workflows/ci.yml/badge.svg)](https://github.com/MajaMica/ZenCache/actions/workflows/ci.yml)
 
-## Overview
+A file-based full-page cache for WordPress, written in PHP with no external PHP dependencies.
 
-ZenCache is an independently engineered, file-based full-page caching engine written in native PHP.
+ZenCache runs as an `advanced-cache.php` drop-in and serves cached HTML before the full WordPress application is initialized. Requests are cached only when they match configured host, path, method and cookie policies.
 
-It reduces WordPress application bootstrap overhead by serving validated cached responses before the full application lifecycle is initialized.
+The engine targets single-server deployments using a local filesystem.
 
-The engine prioritizes response integrity, concurrency safety, explicit request eligibility and predictable failure handling over maximum cache coverage.
+## Why I built it
 
-No Redis. No external caching libraries. No third-party caching plugins.
+I needed full-page caching for a custom WordPress application I developed for a client. Rather than installing another third-party plugin, I wanted to build a caching layer I could understand, control and maintain myself.
 
-## Engineering Principles
+The initial implementation had to account for language cookies, content invalidation and concurrent requests. I also wanted to prevent responses generated under an outdated cache generation from being written after invalidation.
 
-- Correctness before performance.
-- Explicit eligibility before cache coverage.
-- Atomic persistence before storage efficiency.
-- Coordinated invalidation before stale content delivery.
-- Conservative fallback before application disruption.
-- Minimal infrastructure requirements.
+I kept the infrastructure simple: PHP, a local filesystem and no external caching service.
 
-## Architecture
+ZenCache grew from that implementation into a standalone project.
 
-ZenCache separates the caching engine from its WordPress integration, deployment tooling and application configuration.
+## Project Status
+
+Version 0.1.0 is an early development version.
+
+The original implementation was deployed to production on December 2, 2026.
+
+The standalone version introduces generalized configuration, cookie identities, storage location validation and a WordPress deployment builder.
+
+Automated validation has passed on PHP 8.3 and PHP 8.4 through GitHub Actions.
+
+The standalone revision has not yet been deployed to production. The following areas require further validation:
+
+- WordPress bootstrap and storage policy integration.
+- WordPress CLI invalidation.
+- End-to-end cookie variant isolation.
+- Emergency revocation under storage failure.
+- Production maintenance configuration.
+
+If storage validation prevents invalidation or emergency revocation, existing cache entries may remain stale. Operators must disable caching and resolve the underlying failure.
+
+Caching is disabled in the default configuration.
+
+## Quick Start
+
+Clone the repository:
+
+    git clone https://github.com/MajaMica/ZenCache.git
+    cd ZenCache
+
+Build the WordPress package:
+
+    bash scripts/build-wordpress.sh
+
+The generated package is available in `dist/wordpress/`.
+
+It contains the engine, configuration, advanced-cache drop-in, must-use invalidation plugin and maintenance utility.
+
+Before installation, follow the [deployment guide](docs/DEPLOYMENT.md) to configure private storage directories, initialize runtime state and review request eligibility.
+
+The build script does not install or activate the cache.
+
+### Verify Cache Behavior
+
+The `X-ZenCache` response header identifies the cache status:
+
+| Status | Meaning |
+|---|---|
+| HIT | A validated cached response was served |
+| MISS | An eligible request entered the application rendering lifecycle |
+| BYPASS | The cache was skipped |
+
+For an eligible anonymous request:
+
+    curl -s -D - -o /dev/null https://example.com/
+
+Repeat the request and inspect the response headers.
+
+A MISS does not guarantee that the generated response was stored. Response validation may reject it.
+
+### Maintenance
+
+The generated package includes:
+
+    dist/wordpress/scripts/cleanup.php
+
+The maintenance utility removes expired cache records. It is not a replacement for generation-based invalidation.
+
+Use the configuration belonging to the target deployment when running maintenance.
+
+## Request Lifecycle
 
     Incoming HTTPS Request
               |
@@ -49,82 +105,148 @@ ZenCache separates the caching engine from its WordPress integration, deployment
        HIT         MISS
         |           |
         v           v
-    Cached       Entry Lock
-    Response        |
-                    v
-             Application Rendering
-                    |
-                    v
-             Response Validation
-                    |
-                    v
-             Generation Verification
-                    |
-                    v
-               Atomic Storage
+     Cached       Entry Lock
+     Response        |
+                     v
+              Application Rendering
+                     |
+                     v
+              Response Validation
+                     |
+                     v
+              Generation Verification
+                     |
+                     v
+                Atomic Storage
 
-Rejected requests bypass the cache. Ineligible responses and stale generations prevent cache persistence.
+Requests that fail validation bypass the cache. Lock contention may also cause a request to continue through WordPress without caching.
 
-### Core Components
+Responses that fail validation or belong to an outdated generation are not persisted.
+
+### Generation-Based Invalidation
+
+Cache identities include the active generation.
+
+When content changes, the invalidation coordinator suspends cache operation, advances the generation and resumes operation after successful completion.
+
+Records from previous generations no longer match the active cache identity.
+
+Before storing a newly rendered response, the engine verifies that the generation has not changed during rendering. This prevents an outdated render from being written after successful invalidation.
+
+Invalidation does not provide transactional consistency with the WordPress database. Requests already in progress may complete using an earlier application state.
+
+### Storage and Locking
+
+Cache records are written to temporary files and persisted through atomic replacement.
+
+The storage layer uses 64 lock slots rather than creating an unlimited number of individual entry lock files.
+
+This bounds the number of lock files at the cost of possible contention between unrelated cache entries.
+
+The cache and control directories must be separate, accessible and outside configured public directories.
+
+## Core Components
 
 | Component | Responsibility |
 |---|---|
-| Request | Conservative request eligibility and cookie validation |
-| Response | HTTP response eligibility and content validation |
+| Request | Request eligibility and cookie validation |
+| Response | HTTP response and content validation |
 | Entry | Cache record serialization and integrity |
-| HeaderPolicy | Controlled HTTP header persistence |
-| Storage | File-based storage and bounded entry locking |
-| StoragePolicy | Private storage location validation |
-| Invalidation | Generation-based cache invalidation |
-| CircuitBreaker | Persistent cache availability state |
-| InvalidationCoordinator | Coordinated lifecycle transitions and recovery |
-| Cleanup | Expiration and storage maintenance |
-| Diagnostics | Optional internal performance instrumentation |
-| Cache | Request-to-response lifecycle orchestration |
+| HeaderPolicy | Response header filtering |
+| Storage | Filesystem storage and striped locking |
+| StoragePolicy | Storage location validation |
+| Invalidation | Generation management and revocation |
+| CircuitBreaker | Persistent operational state |
+| InvalidationCoordinator | Generation rotation and recovery |
+| Cleanup | Expired record maintenance |
+| Diagnostics | Internal execution timing |
+| Cache | Request-to-response lifecycle |
 
-## Security Model
+## Cache Eligibility
 
-ZenCache follows a restrictive eligibility model.
+A request must satisfy the configured host, path and method allowlists and use HTTPS.
 
-- Explicit host, path and HTTP method allowlists.
-- HTTPS-only request eligibility.
-- Authentication and conditional request exclusions.
-- Strict cookie validation against configured variants.
-- Separate cache identities for permitted cookie variants.
-- Response validation and controlled header persistence.
-- Rejection of responses containing Set-Cookie headers.
-- Private cache and control storage validation.
-- Atomic cache record persistence.
-- Generation verification before cache writes.
-- Persistent circuit breaker and emergency revocation.
+Requests containing unsupported query strings, authorization values, range headers, conditional headers or cookies are excluded.
 
-The default configuration is disabled and requires explicit deployment configuration.
+The default cookie policy accepts only requests without cookies.
+
+An optional policy supports one explicitly configured cookie name with one or more permitted values. Each permitted variant receives a distinct cache identity.
+
+Allowed cookie values must represent public content variants, not authentication or personalized sessions.
+
+### Response Validation
+
+Only eligible HTTP 200 HTML responses are stored.
+
+The engine rejects responses containing Set-Cookie headers, unsupported variation headers, incompatible cache directives or incomplete HTML.
+
+Only approved response headers are persisted.
+
+### Failure Handling
+
+A persistent circuit breaker coordinates cache availability.
+
+Invalidation failures trigger recovery procedures, including generation revocation where possible.
+
+Storage validation failures and filesystem errors may require manual intervention.
 
 See [Security](docs/SECURITY.md) for the security model and operational constraints.
 
-## Production Validation
+## Limitations
 
-The original ZenCache implementation was deployed to a production WordPress application on December 2, 2026.
+- Single-server deployment with local filesystem storage.
+- Linux-compatible filesystem and locking semantics required.
+- HTTPS requests only.
+- Restricted request and cookie coverage.
+- WordPress-specific response lifecycle integration.
+- No distributed cache coordination.
+- No transactional consistency with the application database.
+- No independent security audit.
 
-| Metric | Uncached | ZenCache HIT |
+ZenCache is not a reverse proxy, CDN or frontend optimization tool.
+
+## Production Measurements
+
+The following measurements were collected from the original implementation on December 2, 2026.
+
+The test used cURL over HTTPS against the production website, with equivalent GET requests carrying the same language cookie.
+
+| TTFB | Uncached | Cache HIT |
 |---|---:|---:|
-| Average TTFB | 1,211 ms | 388 ms |
-| TTFB reduction | - | 68.0% |
-| Relative improvement | - | 3.12x |
+| Requests | 5 | 4 |
+| Minimum | 1,133 ms | 327 ms |
+| Median | 1,187 ms | 405 ms |
+| Mean | 1,211 ms | 388 ms |
+| Maximum | 1,296 ms | 414 ms |
 
-The baseline consists of five uncached requests. The cached measurement consists of four confirmed HIT responses.
+Mean TTFB decreased by approximately 68% in this sample.
 
-Measurements used equivalent cookie-bearing HTTPS requests.
+These measurements include network and server-side latency. They do not represent isolated PHP execution time.
 
-These results represent the original production implementation and the measured request sample. They are not performance guarantees or benchmarks of every subsequent standalone engine revision.
+The sample is small and does not establish sustained throughput or performance under concurrent production traffic.
 
-See [Benchmarks](docs/BENCHMARKS.md) and [Diagnostics](docs/DIAGNOSTICS.md).
+### Local Diagnostics
 
-## Engineering Validation
+Separate measurements of the original implementation were collected in DDEV using PHP 8.3.
 
-| Validation layer | Local result |
+| Metric | Result |
 |---|---:|
-| Unit tests | 456 passing |
+| Cache HIT requests | 5 |
+| Mean internal cache execution | 0.932 ms |
+| Mean cache HIT TTFB | 33.09 ms |
+| Single cache MISS TTFB | 202.62 ms |
+
+Internal execution durations were collected through the optional diagnostics module and exposed through the `Server-Timing` response header.
+
+These measurements cover the original implementation, not the subsequent standalone revision.
+
+See [Benchmarks](docs/BENCHMARKS.md) for individual request measurements and reproduction commands, and [Diagnostics](docs/DIAGNOSTICS.md) for internal timing details.
+
+## Testing
+
+| Validation | Local result |
+|---|---:|
+| Unit assertions | 456 passing |
 | Unit test suites | 12 passing |
 | HTTP lifecycle scenarios | 7 passing |
 | HTTP requests | 14 passing |
@@ -132,92 +254,49 @@ See [Benchmarks](docs/BENCHMARKS.md) and [Diagnostics](docs/DIAGNOSTICS.md).
 | PHP syntax validation | Passed |
 | WordPress package integrity | Passed |
 
-Local validation was performed using PHP 8.3.
+Local tests were performed using PHP 8.3.
 
-GitHub Actions is configured to execute validation on PHP 8.3 and PHP 8.4.
+GitHub Actions runs the validation suite on PHP 8.3 and PHP 8.4.
 
-The HTTP integration harness validates cache lifecycle behavior independently of a complete WordPress installation.
+The HTTP tests use an isolated PHP server with simulated application lifecycle state. They do not require a complete WordPress installation.
 
-## Repository Structure
-
-    ZenCache/
-    ├── src/
-    ├── config/
-    ├── integrations/
-    │   └── wordpress/
-    ├── scripts/
-    ├── tests/
-    │   ├── unit/
-    │   ├── integration/
-    │   └── concurrency/
-    ├── docs/
-    ├── .github/
-    │   └── workflows/
-    └── README.md
+The concurrency tests verify inter-process locking behavior rather than sustained parallel HTTP load.
 
 ## Development
 
 Requirements:
 
-- PHP 8.3 (locally validated)
-- PHP 8.4 (CI validation pending)
+- PHP 8.3 or 8.4
 - Linux-compatible filesystem
 - Bash
 - cURL
 - Standard Unix command-line utilities
 
-No Composer installation or external PHP test framework is required.
+No Composer installation or external PHP testing framework is required.
 
-### Run unit tests and package validation
+Run the validation suite:
 
     bash scripts/test.sh
-
-### Run HTTP lifecycle tests
-
     bash scripts/test-http.sh
-
-### Run concurrency tests
-
     bash scripts/test-concurrency.sh
 
-### Build the WordPress package
+Build the deployment package:
 
     bash scripts/build-wordpress.sh
 
-The generated deployment package is available under:
+Generated deployment artifacts are excluded from version control.
 
-    dist/wordpress/
+## Repository Structure
 
-Generated artifacts are excluded from version control.
-
-## Deployment Model
-
-ZenCache integrates with WordPress through:
-
-- An advanced-cache drop-in.
-- A dedicated engine bootstrap.
-- A must-use plugin for invalidation.
-- Explicit application configuration.
-- Private cache and control directories.
-- A standalone maintenance CLI.
-
-The current implementation targets single-instance deployments using a local filesystem.
-
-It is not a distributed cache, reverse proxy or CDN.
-
-See [Deployment](docs/DEPLOYMENT.md) before enabling the engine.
-
-## Current Status
-
-Version 0.1.0 is an early development version.
-
-The original engine has been validated in production. The standalone repository introduces generalized configuration, cookie identities, storage location validation and reproducible deployment packaging.
-
-Additional runtime validation of the new WordPress storage integrations and end-to-end cookie variant isolation remains pending.
-
-Storage validation failures during invalidation require operational attention because existing cache entries may remain stale.
-
-Production deployment requires application-specific eligibility review and operational validation.
+    src/                     Core cache components
+    config/                  Default configuration
+    integrations/wordpress/  WordPress runtime integration
+    scripts/                 Build, test and maintenance utilities
+    tests/unit/              Component regression tests
+    tests/integration/       HTTP lifecycle tests
+    tests/concurrency/       Inter-process locking tests
+    docs/                    Technical documentation
+    .github/workflows/       Continuous integration
 
 ## Documentation
 
@@ -228,16 +307,17 @@ Production deployment requires application-specific eligibility review and opera
 - [Diagnostics](docs/DIAGNOSTICS.md)
 - [Deployment](docs/DEPLOYMENT.md)
 
+## License
+
+Copyright (C) 2026 Marija Dogandzic.
+
+ZenCache is licensed under the GNU General Public License,
+version 2 or, at your option, any later version (GPL-2.0-or-later).
+
+See [LICENSE](LICENSE) for the full license text.
+
 ## Author
 
-**Marija Dogandzic — ZenCode**
-
-Independent software engineering.
+Marija Dogandzic — ZenCode
 
 [Portfolio](https://zencodelab.dev/) · [GitHub](https://github.com/MajaMica)
-
----
-
-Performance is a measurable outcome.
-
-Correctness is an architectural requirement.
